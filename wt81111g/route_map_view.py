@@ -2067,15 +2067,19 @@ class RouteMapView(QWidget):
         return head >= self._dead_time(rec)
 
     def _dead_mark_shown(self, rec, head: float) -> bool:
-        """阵亡叉此刻要不要画: 越过阵亡时刻 + 开关开着 + 没超过「清除超时」的秒数。
+        """阵亡叉此刻要不要画: 越过阵亡时刻 + 开关开着 + 还在「清除超时」的窗口内。
 
-        “超时”按**阵亡时刻**算而不是按回放开始算: 选 10 秒 = 每个叉从它自己的
-        阵亡那一刻起只挂 10 秒, 之后消失(用户 2026-12-27)。
+        ⚠ 计时的口径是**回放进度 `head`**(就是界面上「回放 01:07 / 03:20」那个时间),
+        不是真实流逝的秒数 —— 所以 2 倍速播放时 10 秒的窗口依然是进度上 10 秒
+        (= 真实 5 秒), 与倍速无关(用户 2026-12-27)。
+
+        窗口是**左闭右开** `[阵亡时刻, 阵亡时刻 + N)`: 叉在进度走到阵亡那一刻出现,
+        再过 N 秒整(例如 01:07 出现 → 01:17)就消失。
         """
         if not self._dead_mark or not self._dead_now(rec, head):
             return False
         ttl = float(self._dead_mark_ttl or 0.0)
-        return ttl <= 0.0 or head - self._dead_time(rec) <= ttl
+        return ttl <= 0.0 or head - self._dead_time(rec) < ttl
 
     def _dead_dimmed(self, rec, head: float) -> bool:
         """阵亡后整条线路要不要变半透明纯灰(开关 `被击毁后路线变暗`)。"""

@@ -4383,16 +4383,17 @@ def test_dead_style(tmpdir: str):
     assert red_pixels(img_none, 0.55, 0.5) > 3
 
     # ⑤c 「清除超时击毁标记」(用户 2026-12-27): 阵亡时刻 = 末点 t = 9,
-    #    选 10 秒 → 叉只挂到 19 秒, 之后消失(按各自阵亡时刻算, 与倍速无关)
+    #    选 10 秒 → 叉只挂到进度 19 秒, 到 19 秒整就消失(按回放进度算, 与倍速无关)
     view.set_dead_mark_ttl(10.0)
-    assert view._dead_mark_shown(life, 12.0) is True, "阵亡后 3 秒(≤10s) 仍应显示"
-    assert view._dead_mark_shown(life, 19.0) is True, "阵亡后整 10 秒仍应显示"
+    assert view._dead_mark_shown(life, 12.0) is True, "阵亡后 3 秒仍应显示"
+    assert view._dead_mark_shown(life, 18.99) is True, "差 0.01 秒到点仍应显示"
+    assert view._dead_mark_shown(life, 19.0) is False, "到阵亡后整 10 秒就该消失"
     assert view._dead_mark_shown(life, 19.5) is False, "超过 10 秒应消失"
     img_ttl = QImage(640, 480, QImage.Format.Format_ARGB32)
-    view.set_playback([life], 19.5)
+    view.set_playback([life], 19.0)
     view._play_layer = None
     view.render(img_ttl)
-    assert red_pixels(img_ttl, 0.55, 0.5) == 0, "超时后不该再画叉"
+    assert red_pixels(img_ttl, 0.55, 0.5) == 0, "到点之后不该再画叉"
     view.set_dead_mark_ttl(0.0)        # 0 = 不清除 → 与以前一样一直显示
     assert view._dead_mark_shown(life, 19.5) is True
     img_ttl0 = QImage(640, 480, QImage.Format.Format_ARGB32)
