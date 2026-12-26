@@ -71,6 +71,9 @@ COLOR_DEAD_MARK_B = COLOR_DEAD_MARK       # B 队: 红(不变)
 COLOR_DEAD_MARK_AI = QColor("#8A8A8A")    # AI 组: 灰(与线条颜色一致)
 DEAD_MARK_HALF = 2.6          # X 的半臂长(px, 不随缩放变)
 DEAD_MARK_PEN = 1.2           # X 的线宽(px)
+# 「清除超时击毁标记」(用户 2026-12-27): 阵亡叉在阵亡 N 秒后自动消失。0 = 不清除。
+# 死亡密集的地方一眼分不出“谁刚死”—— 早期击杀的叉会一直挂在那里。
+DEAD_MARK_TTL_CHOICES = (0, 5, 10, 15, 20)
 COLOR_PLAYER = QColor("#38bdf8")
 COLOR_BG = QColor("#0f172a")
 COLOR_GRID = QColor(255, 255, 255, 18)
@@ -300,6 +303,15 @@ def bucket_index(speed: float, vmax: float) -> int:
     return min(_SPEED_BUCKETS - 1, int(ratio * _SPEED_BUCKETS))
 
 
+def dead_mark_ttl_choice(seconds) -> float:
+    """把任意秒数归一成 `DEAD_MARK_TTL_CHOICES` 里的一个(取最接近的), 默认 0。"""
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        value = 0.0
+    return float(min(DEAD_MARK_TTL_CHOICES, key=lambda x: abs(x - value)))
+
+
 def player_dir_points(center: QPointF, ang: float) -> tuple[QPointF, QPointF, QPointF]:
     """玩家标记那个 ^ 的三个点(尖点, 脚 1, 脚 2); ang = 车头方向(弧度)。
 
@@ -491,6 +503,8 @@ class RouteMapView(QWidget):
         # 回放选项(侧栏两个勾选框, 默认都开): 阵亡后线路变半透明纯灰 / 阵亡处画红叉
         self._dead_dim = True
         self._dead_mark = True
+        # 阵亡叉保留几秒(0 = 不清除, 一直显示) —— 见 `set_dead_mark_ttl`
+        self._dead_mark_ttl = 0.0
         # 战区(A/B/C): [{"label": "A", "x": .., "y": .., "side": .., "blink": 0/1/2}]
         self._zones: list[dict] = []
         self._show_zones = True
@@ -2037,20 +2051,52 @@ class RouteMapView(QWidget):
         """
         return bool(getattr(rec, "dead", False)) and bool(rec.points)
 
-    def _dead_now(self, rec, head: float) -> bool:
-        """回放到此刻为止, 这条线的玩家是否已经阵亡(已过掉线时刻)。
+    @staticmethod
+    def _dead_time(rec) -> float:
+        """这条线的**阵亡时刻**: 末点时刻 + `hold`(静止段折叠后的持续时长)。
 
-        末点的时刻要加 `hold`(静止段折叠后的持续时长), 否则“停住很久才被打死”的
-        车会在停住那一刻就提前画红叉。
+        不加 `hold` 的话“停住很久才被打死”的车会在停住那一刻就提前画红叉。
         """
+        last = rec.points[-1]
+        return last.t + float(getattr(last, "hold", 0.0) or 0.0)
+
+    def _dead_now(self, rec, head: float) -> bool:
+        """回放到此刻为止, 这条线的玩家是否已经阵亡(已过掉线时刻)。"""
         if not self._is_dead(rec):
             return False
-        last = rec.points[-1]
-        return head >= last.t + float(getattr(last, "hold", 0.0) or 0.0)
+        return head >= self._dead_time(rec)
+
+    def _dead_mark_shown(self, rec, head: float) -> bool:
+        """阵亡叉此刻要不要画: 越过阵亡时刻 + 开关开着 + 没超过「清除超时」的秒数。
+
+        “超时”按**阵亡时刻**算而不是按回放开始算: 选 10 秒 = 每个叉从它自己的
+        阵亡那一刻起只挂 10 秒, 之后消失(用户 2026-12-27)。
+        """
+        if not self._dead_mark or not self._dead_now(rec, head):
+            return False
+        ttl = float(self._dead_mark_ttl or 0.0)
+        return ttl <= 0.0 or head - self._dead_time(rec) <= ttl
 
     def _dead_dimmed(self, rec, head: float) -> bool:
         """阵亡后整条线路要不要变半透明纯灰(开关 `被击毁后路线变暗`)。"""
         return self._dead_dim and self._dead_now(rec, head)
+
+    def set_dead_mark_ttl(self, seconds: float | None = None) -> None:
+        """阵亡叉保留 `seconds` 秒(0 = 不清除)。改了只需要重画, 不必重建缓存层。"""
+        if seconds is None:
+            return
+        try:
+            new = max(0.0, float(seconds))
+        except (TypeError, ValueError):
+            new = 0.0
+        if abs(new - self._dead_mark_ttl) < 1e-9:
+            return
+        self._dead_mark_ttl = new
+        self.update()
+
+    @property
+    def dead_mark_ttl(self) -> float:
+        return self._dead_mark_ttl
 
     def set_dead_style(self, dim: bool | None = None, mark: bool | None = None) -> None:
         """回放选项: 阵亡后线路变暗 / 阵亡位置画红叉(两个开关都默认开)。"""
@@ -2097,8 +2143,9 @@ class RouteMapView(QWidget):
 
         颜色按队区分(A 队蓝 / B 队红, 见 `_dead_mark_color`);
         只在“回放已经越过阵亡时刻”后才出现 —— 否则等于提前剧透。
+        设了「清除超时击毁标记」时, 越过阵亡时刻 N 秒后就不再画(见 `_dead_mark_shown`)。
         """
-        if not self._dead_mark or not self._dead_now(rec, head):
+        if not self._dead_mark_shown(rec, head):
             return
         last = rec.points[-1]
         c = self._to_px(last.x, last.y)

@@ -45,7 +45,7 @@ from .hotkey_dialog import HotkeyDialog
 from .icons import ICON_SIZE, circle_icon, eye_icon, pin_icon
 from .map_cache import MapCache
 from .map_manager import MapManagerDialog
-from .route_map_view import RouteMapView
+from .route_map_view import DEAD_MARK_TTL_CHOICES, RouteMapView, dead_mark_ttl_choice
 from .route_playback import PLAYBACK_SPEEDS, RoutePlayer
 from .record_overlay import (
     ANCHORS, COLOR_TEXT, COLOR_TITLE, RecordOverlay, RecordOverlaySettings,
@@ -281,6 +281,12 @@ class RouteTesterWindow(QMainWindow):
             self._saved_dead_mark = int(self._settings.value("dead_mark", 1)) != 0
         except (TypeError, ValueError):
             self._saved_dead_mark = True
+        # 「清除超时击毁标记」(用户 2026-12-27): 阵亡叉只显示 N 秒, 0 = 不清除(默认)
+        try:
+            _ttl_raw = self._settings.value("dead_mark_ttl", 0)
+        except TypeError:
+            _ttl_raw = 0
+        self._saved_dead_ttl = dead_mark_ttl_choice(_ttl_raw)
         # 「显示战区」(小菱形 + A/B/C 字母)开关: 菜单「设置」里勾选, 记住设置
         try:
             self._show_zones = int(self._settings.value("show_zones", 1)) != 0
@@ -373,6 +379,7 @@ class RouteTesterWindow(QMainWindow):
         self.map_view.set_show_spawns(self._show_spawns)
         self.map_view.set_show_airfields(self._show_airfields)
         self.map_view.set_dead_style(dim=self._saved_dead_dim, mark=self._saved_dead_mark)
+        self.map_view.set_dead_mark_ttl(self._saved_dead_ttl)
         self._reload_tree()
         if self._merged_maps:
             names = []
@@ -577,6 +584,29 @@ class RouteTesterWindow(QMainWindow):
             _rate_group.addAction(_act)
             rate_menu.addAction(_act)
             self._rate_actions.append(_act)
+
+        # ---- 清除超时击毁标记(用户 2026-12-27): 阵亡叉只显示 N 秒, 默认不清除
+        ttl_menu = setting.addMenu("清除超时击毁标记(&D)")
+        ttl_menu.setToolTip(
+            "回放时, 阵亡位置的那个叉(X)在阵亡多少秒之后自动消失。\n"
+            "默认不清除(一直显示到回放结束); 可选 5 / 10 / 15 / 20 秒。\n"
+            "死亡密集的地方, 早期击杀的叉挂在那里会分不出谁刚死 —— 选一个时长, "
+            "只有最近这么多秒内阵亡的叉才显示。\n"
+            "按**各自的阵亡时刻**算, 与回放倍速无关。")
+        self._ttl_actions = []
+        _ttl_group = QActionGroup(self)
+        _ttl_group.setExclusive(True)
+        for _sec in DEAD_MARK_TTL_CHOICES:
+            _text = "不清除(一直显示)" if _sec <= 0 else f"{_sec:g} 秒"
+            _act = QAction(_text, self)
+            _act.setCheckable(True)
+            _act.setChecked(abs(float(_sec) - float(self._saved_dead_ttl)) < 1e-6)
+            _act.setToolTip(ttl_menu.toolTip())
+            _act.triggered.connect(
+                lambda _c=False, v=float(_sec): self._set_dead_mark_ttl(v))
+            _ttl_group.addAction(_act)
+            ttl_menu.addAction(_act)
+            self._ttl_actions.append(_act)
 
         # ---- 叠加层(录制时浮在屏幕角落的小窗)
         setting.addSeparator()
@@ -1087,7 +1117,8 @@ class RouteTesterWindow(QMainWindow):
         self.chk_dead_mark.setChecked(self._saved_dead_mark)
         self.chk_dead_mark.setToolTip(
             "在被击毁的位置(线路末端)画一个红色 X, 大小与回放光标白点相当。\n"
-            "回放越过阵亡时刻后才出现。")
+            "回放越过阵亡时刻后才出现。\n"
+            "想让它过几秒自动消失, 用菜单「设置 → 清除超时击毁标记」。")
         self.chk_dead_mark.stateChanged.connect(self._on_dead_style_changed)
         play_box.addWidget(self.chk_dead_mark)
 
@@ -3045,6 +3076,19 @@ class RouteTesterWindow(QMainWindow):
         self._set_status(
             f"单条录制轮询率已设为 {float(ms):g} ms(≈{round(1000 / float(ms))} Hz)",
             sticky=2.0)
+
+    def _set_dead_mark_ttl(self, seconds) -> None:
+        """菜单「设置 → 清除超时击毁标记」: 阵亡叉只显示 N 秒(0 = 不清除)。"""
+        sec = dead_mark_ttl_choice(seconds)
+        self._saved_dead_ttl = float(sec)
+        self._settings.setValue("dead_mark_ttl", float(sec))
+        self.map_view.set_dead_mark_ttl(sec)
+        for act, val in zip(getattr(self, "_ttl_actions", ()), DEAD_MARK_TTL_CHOICES):
+            act.setChecked(abs(float(val) - float(sec)) < 1e-6)
+        if sec <= 0:
+            self._set_status("击毁标记: 不清除(一直显示)", sticky=2.0)
+        else:
+            self._set_status(f"击毁标记: 只显示 {sec:g} 秒, 超时自动清除", sticky=2.0)
 
     def _set_status(self, text: str, sticky: float = 0.0) -> None:
         """写状态栏。sticky>0 时该文字在这么多秒内不会被刷新的状态覆盖

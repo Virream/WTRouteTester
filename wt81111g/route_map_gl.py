@@ -1318,7 +1318,7 @@ class RouteMapGlView(RouteMapView):
     def _build_dead_marks(self) -> None:
         """阵亡叉: 画在线路末端, **只有回放越过阵亡时刻后才显示**。
 
-        软件版是在 `_draw_dead_mark` 里逐帧判 `_dead_now()` 的 —— 所以这里也把
+        软件版是在 `_draw_dead_mark` 里逐帧判 `_dead_mark_shown()` 的 —— 所以这里也把
         “什么时候显示”交给 `_apply_anim`(按 alpha 开关), 不能建完就全部显示:
         否则一回放就把所有阵亡位置提前剧透出来(用户 2026-10-22 截图: 右侧多出
         一大片红叉)。
@@ -1594,11 +1594,12 @@ class RouteMapGlView(RouteMapView):
             else:
                 edge_obj.material.color = _rgba(color)
 
-        # 阵亡叉: 只在“回放已经越过阵亡时刻”后显示(软件版逐帧判 _dead_now)
+        # 阵亡叉: 只在“回放已经越过阵亡时刻”后显示, 且受「清除超时击毁标记」约束
+        # (软件版逐帧判 `_dead_mark_shown`)
         if getattr(self, "_gl_dead", None) is not None and self._gl_dead_info:
             arr = self._gl_dead.geometry.colors.data
             for rec, v0, v1 in self._gl_dead_info:
-                show = self._dead_mark and self._dead_now(rec, self._playhead)
+                show = self._dead_mark_shown(rec, self._playhead)
                 arr[v0:v1, 3] = 1.0 if show else 0.0
             self._gl_dead.geometry.colors.update_full()
         if self._zones and self._show_zones and getattr(self, "_gl_zones", None):

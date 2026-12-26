@@ -4382,16 +4382,37 @@ def test_dead_style(tmpdir: str):
     view.render(img_none)
     assert red_pixels(img_none, 0.55, 0.5) > 3
 
+    # ⑤c 「清除超时击毁标记」(用户 2026-12-27): 阵亡时刻 = 末点 t = 9,
+    #    选 10 秒 → 叉只挂到 19 秒, 之后消失(按各自阵亡时刻算, 与倍速无关)
+    view.set_dead_mark_ttl(10.0)
+    assert view._dead_mark_shown(life, 12.0) is True, "阵亡后 3 秒(≤10s) 仍应显示"
+    assert view._dead_mark_shown(life, 19.0) is True, "阵亡后整 10 秒仍应显示"
+    assert view._dead_mark_shown(life, 19.5) is False, "超过 10 秒应消失"
+    img_ttl = QImage(640, 480, QImage.Format.Format_ARGB32)
+    view.set_playback([life], 19.5)
+    view._play_layer = None
+    view.render(img_ttl)
+    assert red_pixels(img_ttl, 0.55, 0.5) == 0, "超时后不该再画叉"
+    view.set_dead_mark_ttl(0.0)        # 0 = 不清除 → 与以前一样一直显示
+    assert view._dead_mark_shown(life, 19.5) is True
+    img_ttl0 = QImage(640, 480, QImage.Format.Format_ARGB32)
+    view.set_playback([life], 19.5)
+    view._play_layer = None
+    view.render(img_ttl0)
+    assert red_pixels(img_ttl0, 0.55, 0.5) > 3, "不清除时应一直显示"
+
     view.set_playback(None)
 
     # ⑥ 窗口层: 两个勾选框**默认都勾上**, 一改就作用到地图并记住设置
     # (配置用临时 ini —— 测试绝不能读写用户真实的 QSettings)
     conf = QSettings(os.path.join(tmpdir, "cfg_deadwin.json.ini"),
                      QSettings.Format.IniFormat)
-    keep = (conf.value("dead_dim"), conf.value("dead_mark"))
+    keep = (conf.value("dead_dim"), conf.value("dead_mark"),
+            conf.value("dead_mark_ttl"))
     try:
         conf.remove("dead_dim")
         conf.remove("dead_mark")
+        conf.remove("dead_mark_ttl")
         win = make_window(tmpdir, "deadwin.json")
         win.recorder.stop()
         win.hotkeys.stop()
@@ -4399,6 +4420,15 @@ def test_dead_style(tmpdir: str):
         assert win.chk_dead_dim.isChecked(), "「被击毁后路线变暗」应默认勾选"
         assert win.chk_dead_mark.isChecked(), "「被击毁标记」应默认勾选"
         assert win.map_view.dead_dim is True and win.map_view.dead_mark is True
+        # 「清除超时击毁标记」: 默认不清除(0), 菜单一改立刻作用到地图并记住
+        assert win.map_view.dead_mark_ttl == 0.0, "「清除超时击毁标记」默认应是不清除"
+        assert [a.text() for a in win._ttl_actions][0] == "不清除(一直显示)"
+        assert win._ttl_actions[0].isChecked()
+        _act10 = next(a for a in win._ttl_actions if a.text().startswith("10"))
+        _act10.trigger()
+        assert win.map_view.dead_mark_ttl == 10.0, "选 10 秒应立刻作用到地图"
+        assert float(conf.value("dead_mark_ttl")) == 10.0, "要记住选择"
+        assert _act10.isChecked()
         win.chk_dead_dim.setChecked(False)
         assert win.map_view.dead_dim is False, "取消勾选应立刻作用到地图"
         win.chk_dead_mark.setChecked(False)
@@ -4407,7 +4437,7 @@ def test_dead_style(tmpdir: str):
             "两个选项都要记住"
         win.close()
     finally:
-        for key, val in zip(("dead_dim", "dead_mark"), keep):
+        for key, val in zip(("dead_dim", "dead_mark", "dead_mark_ttl"), keep):
             if val is None:
                 conf.remove(key)
             else:
